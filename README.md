@@ -24,10 +24,12 @@ model-version-server/
 │   ├── entrypoint.sh               # 容器入口
 │   ├── scheduler.py                # 每日调度 + http-server 守护
 │   ├── version_scanner.py          # 扫描核心：生成 version.json
-│   └── access_gate.py              # URL 门禁：前置反向代理
+│   ├── access_gate.py              # URL 门禁：前置反向代理
+│   └── web_auth.py                 # 登录认证 + 图形验证码
 └── tests/
     ├── test_version_scanner.py     # 扫描器自测（24 项断言）
-    └── test_access_gate.py         # 门禁逻辑自测（20 项断言）
+    ├── test_access_gate.py         # 门禁逻辑自测（20 项断言）
+    └── test_auth.py                # 登录/验证码自测（32 项断言）
 ```
 
 ## 快速开始
@@ -102,6 +104,11 @@ docker load -i /vol1/1000/docker/model-version-server/mvs.tar
 | `DAILY_AT` | `03:00` | **每日执行时刻**（容器本地时区，由 `TZ` 决定） |
 | `RUN_ON_START` | `1` | 启动时先立即扫一次，保证 `version.json` 立刻可用 |
 | `TZ` | `Asia/Shanghai` | 容器时区，影响时间戳与每日触发时刻 |
+| `AUTH_USER` | 空（默认关闭） | 登录用户名；与 `AUTH_PASSWORD` 同时设置才启用登录 |
+| `AUTH_PASSWORD` | 空 | 登录密码 |
+| `AUTH_SECRET` | 空 | 会话 Cookie 签名密钥；留空则由账号密码派生（重启后会话仍有效） |
+| `AUTH_SESSION_HOURS` | `12` | 登录有效期（小时） |
+| `AUTH_CAPTCHA_TTL` | `120` | 验证码有效期（秒） |
 | `MODEL_NAME` | `best.onnx` | 模型文件名 |
 | `OUTPUT_NAME` | `version.json` | 输出文件名 |
 | `SCAN_EXCLUDE` | 见下 | 排除的目录名，逗号分隔 |
@@ -161,6 +168,41 @@ Windows 路径建议用正斜杠。中文、`★` 等非 ASCII 字符已实测�
 4. **变化检测** — 新增 `changed` 与 `version` 字段，区分"每天重写"与"内容真的变了"。
 5. **目录排除** — 默认跳过 `node_modules`、`.git`、`.venv`、`tmp` 等目录。
 6. **断点续跑** — 单个目录出错只记录日志，不中断整轮扫描。
+
+## 登录认证与验证码
+
+默认关闭。在 `docker-compose.yml` 的 `environment` 中同时设置用户名和密码即启用：
+
+```yaml
+AUTH_USER: "admin"
+AUTH_PASSWORD: "改成你的强密码"
+AUTH_SECRET: "可选：一长串随机字符"   # 不填则按账号密码派生
+AUTH_SESSION_HOURS: "12"
+```
+
+启用后，访问任何模型目录都会先跳到 `/__auth/login` 登录页：
+
+- 输入**用户名 + 密码 + 图形验证码**，验证码点击图片可刷新
+- 验证通过后写入 `HttpOnly` 的签名 Cookie，默认 12 小时有效
+- 未登录访问页面会跳转登录页，程序化请求（POST 等）返回 401
+- 登录失败返回 401 并换一张新验证码，同时延迟 0.3 秒，降低爆破速度
+
+实现上**仍然只用标准库**：验证码是纯 Python 直接生成的 PNG（5x7 点阵 + 随机位移/干扰线/噪点），不依赖 Pillow 或字体文件；会话 Cookie 为 HMAC-SHA256 签名，服务端无状态，容器重启不影响已登录会话（除非改了账号密码或 `AUTH_SECRET`）。
+
+**下游程序免登录**：如果同时配置了 `GATE_PARAM` / `GATE_VALUE`，带正确 token 的请求仍然直接放行，方便客户端拉取 `version.json`：
+
+```yaml
+AUTH_USER: "admin"
+AUTH_PASSWORD: "strong-pass"
+GATE_PARAM: "token"
+GATE_VALUE: "secret123"
+```
+
+```text
+http://<host>:8080/m1/version.json?token=secret123   # 程序直接访问，无需登录
+```
+
+免校验路径 `GATE_ALLOW_PATHS` 在登录模式下同样生效（如 `/health`）。
 
 ## URL 门禁
 
@@ -238,6 +280,7 @@ docker compose exec model-version-server python3 /app/version_scanner.py --root 
 ```bash
 python tests/test_version_scanner.py   # 扫描器：24 项
 python tests/test_access_gate.py       # 门禁：20 项
+python tests/test_auth.py              # 登录/验证码：32 项
 ```
 
 扫描器覆盖：正常目录、嵌套目录、缺 yaml、缺 onnx、多 yaml、目录排除、二次扫描未变更、模型变更后指纹改变、dry-run 不写文件、原子写入无残留、根目录不存在报错。

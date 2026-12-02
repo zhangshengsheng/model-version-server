@@ -23,6 +23,13 @@ services:
       MODEL_NAME: best.onnx
       OUTPUT_NAME: version.json
 
+      # ---- 登录认证 + 图形验证码（默认关闭）----
+      # 同时设置 AUTH_USER 与 AUTH_PASSWORD 后启用；启用后访问任何页面都要先登录。
+      # AUTH_USER: "admin"
+      # AUTH_PASSWORD: "改成你的强密码"
+      # AUTH_SECRET: "可选：用于给登录 Cookie 签名，不填则按账号密码派生"
+      # AUTH_SESSION_HOURS: "12"
+
       # ---- URL 门禁（默认不启用，保持开箱即用的纯静态服务）----
       # 需要门禁时，取消下面两行的注释并填入你自己的参数名与值
       # GATE_PARAM: "token"

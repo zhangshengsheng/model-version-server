@@ -24,6 +24,13 @@ services:
       MODEL_NAME: best.onnx
       OUTPUT_NAME: version.json
 
+      # ---- 登录认证 + 图形验证码（默认关闭）----
+      # 同时设置用户名和密码后启用，访问页面需先登录
+      # AUTH_USER: "admin"
+      # AUTH_PASSWORD: "改成你的强密码"
+      # AUTH_SECRET: "可选：Cookie 签名密钥"
+      # AUTH_SESSION_HOURS: "12"
+
       # ---- URL 门禁（默认关闭）----
       # 需要时取消注释：
       # GATE_PARAM: "token"

@@ -38,10 +38,11 @@ WORKDIR /app
 COPY app/version_scanner.py /app/version_scanner.py
 COPY app/scheduler.py /app/scheduler.py
 COPY app/access_gate.py /app/access_gate.py
+COPY app/web_auth.py /app/web_auth.py
 COPY app/entrypoint.sh /app/entrypoint.sh
 
 RUN chmod +x /app/entrypoint.sh \
-    && python3 -c "import py_compile,sys; py_compile.compile('/app/version_scanner.py', doraise=True); py_compile.compile('/app/scheduler.py', doraise=True); py_compile.compile('/app/access_gate.py', doraise=True)"
+    && python3 -c "import py_compile,sys; py_compile.compile('/app/version_scanner.py', doraise=True); py_compile.compile('/app/scheduler.py', doraise=True); py_compile.compile('/app/access_gate.py', doraise=True); py_compile.compile('/app/web_auth.py', doraise=True)"
 
 # 服务根目录：与原镜像一致，挂载点即扫描根目录
 WORKDIR /public

@@ -25,9 +25,12 @@ import os
 import socketserver
 import sys
 import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
+
+import web_auth
 
 # 逐跳首部（hop-by-hop headers）：转发时必须剥离，否则连接会串味
 HOP_BY_HOP = frozenset([
@@ -65,6 +68,18 @@ class GateConfig(object):
         self.listen_port = int(env.get("GATE_LISTEN_PORT", "8080"))
         # 日志是否记录每次被拦截的请求
         self.log_rejects = env.get("GATE_LOG_REJECTS", "1").strip().lower() in ("1", "true", "yes")
+        # 登录认证（AUTH_USER + AUTH_PASSWORD 同时非空才启用）
+        self.auth = web_auth.AuthConfig(env)
+        self.captcha = web_auth.CaptchaStore(ttl=self.auth.captcha_ttl)
+
+    @property
+    def auth_enabled(self):
+        return self.auth.enabled
+
+    @property
+    def enabled(self):
+        """门禁是否启用：登录认证或旧的 token 任一打开即可。"""
+        return self.auth.enabled or bool(self.param)
 
     def is_allowed_path(self, path):
         """免校验路径：精确匹配或以 '/' 分隔的前缀匹配。"""
@@ -100,6 +115,18 @@ class GateConfig(object):
             return True, "param_ok"
         return False, "param_mismatch"
 
+    def token_ok(self, path, query_string):
+        """旧 token 门禁是否放行（未配置 GATE_PARAM 时恒为 False）。
+
+        登录模式下仍接受它，方便下游程序无会话直接拉取 version.json。
+        """
+        if not self.param:
+            return False
+        values = parse_qs(query_string or "", keep_blank_values=True).get(self.param)
+        if not values:
+            return False
+        return True if not self.value else self.value in values
+
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
     """多线程 HTTP 服务器。
@@ -131,6 +158,125 @@ class GateHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+
+    # ---------- 认证相关响应 ----------
+
+    def _send(self, status, body=b"", content_type="text/plain; charset=utf-8",
+              extra_headers=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD" and body:
+            self.wfile.write(body)
+
+    def _redirect(self, location, set_cookie=None):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        if set_cookie:
+            self.send_header("Set-Cookie", set_cookie)
+        self.end_headers()
+
+    def _session_ok(self):
+        token = web_auth.parse_cookies(self.headers.get("Cookie")).get(web_auth.COOKIE_NAME)
+        return self.config.auth.verify_session(token)
+
+    def _handle_auth(self, parsed):
+        """内部认证路径：登录页、验证码、退出。"""
+        if not self.config.auth_enabled:
+            self._reject("auth_disabled", parsed.path)
+            return
+
+        if parsed.path == web_auth.AUTH_PREFIX + "/captcha":
+            self._serve_captcha(parsed)
+        elif parsed.path == web_auth.AUTH_PREFIX + "/login":
+            if self.command == "POST":
+                self._do_login(parsed)
+            else:
+                self._serve_login(parsed)
+        elif parsed.path == web_auth.AUTH_PREFIX + "/logout":
+            self._redirect(web_auth.AUTH_PREFIX + "/login", web_auth.clear_cookie())
+        else:
+            self._reject("unknown_auth_path", parsed.path)
+
+    def _serve_login(self, parsed):
+        params = parse_qs(parsed.query or "")
+        next_path = web_auth.safe_next((params.get("next") or [""])[0])
+        if self._session_ok():
+            self._redirect(next_path)
+            return
+        token, _code = self.config.captcha.new()
+        self._send(200, web_auth.render_login_page(next_path, token),
+                   "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+
+    def _serve_captcha(self, parsed):
+        params = parse_qs(parsed.query or "")
+        token = (params.get("t") or [""])[0]
+        code = self.config.captcha.get(token)
+        if not code:
+            self._send(404, b"", "text/plain; charset=utf-8",
+                       {"Cache-Control": "no-store"})
+            return
+        self._send(200, web_auth.render_captcha(code), "image/png",
+                   {"Cache-Control": "no-store"})
+
+    def _do_login(self, parsed):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > web_auth.MAX_FORM_BYTES:
+            self._send(400, "请求格式错误", "text/plain; charset=utf-8")
+            return
+
+        body = self.rfile.read(length).decode("utf-8", "replace")
+        form = parse_qs(body, keep_blank_values=True)
+
+        def field(name):
+            values = form.get(name) or [""]
+            return values[0]
+
+        username = field("username")
+        password = field("password")
+        answer = field("captcha")
+        next_path = web_auth.safe_next(field("next"))
+        client_ip = self.client_address[0]
+
+        error = ""
+        if not self.config.captcha.verify(field("captcha_token"), answer):
+            error = "验证码错误或已过期，请重新输入"
+        elif not self.config.auth.verify_credentials(username, password):
+            error = "用户名或密码错误"
+
+        if error:
+            log("登录失败: 用户 %s (%s, 原因: %s)" % (username or "-", client_ip, error))
+            time.sleep(0.3)  # 轻微延迟，降低自动化爆破速度
+            token, _code = self.config.captcha.new()
+            self._send(401, web_auth.render_login_page(next_path, token, error),
+                       "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            return
+
+        session = self.config.auth.issue_session()
+        log("登录成功: 用户 %s (%s)" % (username, client_ip))
+        self._redirect(next_path, web_auth.session_cookie(
+            session, self.config.auth.session_max_age()))
+
+    def _deny_unauthenticated(self, parsed):
+        if self.config.log_rejects:
+            log("拒绝 %s %s (原因: 未登录)" % (self.command, self.path))
+        if self.command in ("GET", "HEAD"):
+            target = "%s/login?next=%s" % (
+                web_auth.AUTH_PREFIX, quote(self.path, safe="/"))
+            self._redirect(target)
+        else:
+            self._send(401, b"", "text/plain; charset=utf-8",
+                       {"Cache-Control": "no-store"})
 
     def _forward(self):
         """把请求转发给上游 http-server，并回传响应。"""
@@ -196,6 +342,23 @@ class GateHandler(BaseHTTPRequestHandler):
 
     def _handle(self):
         parsed = urlparse(self.path)
+
+        # 认证内部路径（登录页 / 验证码 / 退出）不走门禁校验
+        if parsed.path == web_auth.AUTH_PREFIX or \
+                parsed.path.startswith(web_auth.AUTH_PREFIX + "/"):
+            self._handle_auth(parsed)
+            return
+
+        if self.config.auth_enabled:
+            # 免校验路径 / 已登录会话 / 旧 token 任一满足即放行
+            if (self.config.is_allowed_path(parsed.path)
+                    or self._session_ok()
+                    or self.config.token_ok(parsed.path, parsed.query)):
+                self._forward()
+            else:
+                self._deny_unauthenticated(parsed)
+            return
+
         allowed, reason = self.config.check(parsed.path, parsed.query)
         if not allowed:
             self._reject(reason, self.path)
@@ -215,8 +378,14 @@ def serve(config=None):
     config = config or GateConfig()
     GateHandler.config = config
 
-    if not config.param:
-        log("警告: 未配置 GATE_PARAM，门禁将放行所有请求")
+    if config.auth_enabled:
+        log("配置: 登录认证已启用（用户 %s，验证码 %d 位，会话 %d 小时）" % (
+            config.auth.username, web_auth.CAPTCHA_LENGTH,
+            config.auth.session_hours))
+        if config.param:
+            log("附加: 仍接受 ?%s 参数直接访问（供下游程序免登录调用）" % config.param)
+    elif not config.param:
+        log("警告: 未配置登录认证或 GATE_PARAM，门禁将放行所有请求")
     elif not config.value:
         log("配置: 校验参数 ?%s 是否存在（不校验具体值）" % config.param)
     else:

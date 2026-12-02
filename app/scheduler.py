@@ -221,9 +221,9 @@ def main():
     log("配置: root=%s port=%s bind=%s daily_at=%s run_on_start=%s" % (
         root, port, bind, daily_at, run_on_start))
 
-    # 门禁配置：未设置 GATE_PARAM 时门禁放行所有请求，退化为纯 http-server
+    # 门禁配置：登录认证或 token 任一配置即启用；都没有则退化为纯 http-server
     gate_config = access_gate.GateConfig()
-    gate_enabled = bool(gate_config.param)
+    gate_enabled = gate_config.enabled
 
     if gate_enabled:
         # http-server 只监听本机高位端口，由门禁统一对外
@@ -237,13 +237,16 @@ def main():
             target=access_gate.serve, args=(gate_config,))
         gate_thread.daemon = True
         gate_thread.start()
-        log("门禁已启用: 对外端口 %d，校验 ?%s" % (
-            gate_config.listen_port, gate_config.param))
+        if gate_config.auth_enabled:
+            log("门禁已启用: 登录认证 + 验证码，对外端口 %d" % gate_config.listen_port)
+        else:
+            log("门禁已启用: 对外端口 %d，校验 ?%s" % (
+                gate_config.listen_port, gate_config.param))
     else:
-        # 未配置门禁参数：直接对外提供 http-server
+        # 未配置门禁：直接对外提供 http-server
         http_proc = start_http_server(root, port, bind)
         _http_state["proc"] = http_proc
-        log("门禁未启用（GATE_PARAM 为空），直接对外提供静态服务")
+        log("门禁未启用（AUTH_USER / GATE_PARAM 均为空），直接对外提供静态服务")
 
     # 看护线程：与每日调度解耦，http-server 挂了 10 秒内自动恢复
     watch_target = (root, gate_config.upstream_port, gate_config.upstream_host) \
