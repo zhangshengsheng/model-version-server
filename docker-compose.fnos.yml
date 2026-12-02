@@ -17,8 +17,8 @@ services:
       SCAN_ROOT: /public
       HTTP_PORT: "8080"
       HTTP_BIND: 0.0.0.0
-      # 每天自动生成 version.json 的时刻
-      DAILY_AT: "03:00"
+      # 扫描间隔（小时），默认每 2 小时检查一次
+      SCAN_INTERVAL_HOURS: "2"
       # 启动时先立即扫一次
       RUN_ON_START: "1"
       MODEL_NAME: best.onnx

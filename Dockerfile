@@ -1,12 +1,12 @@
 # 基于 danjellz/http-server:latest（Alpine 3.8 + node http-server）
-# 在其上叠加：Python3 运行时 + 每日模型版本扫描调度器
+# 在其上叠加：Python3 运行时 + 周期性模型版本扫描调度器
 FROM danjellz/http-server:latest
 
 LABEL maintainer="zhangs"
 LABEL org.opencontainers.image.title="model-version-server"
-LABEL org.opencontainers.image.description="http-server + 每日自动生成模型目录 version.json"
+LABEL org.opencontainers.image.description="http-server + 周期性自动生成模型目录 version.json"
 
-# 时区：影响 version.json 里的时间戳与每日触发时刻（容器内本地时区）
+# 时区：影响 version.json 里的时间戳（容器内本地时区）
 ENV TZ=Asia/Shanghai \
     LANG=C.UTF-8 \
     PYTHONUNBUFFERED=1 \
@@ -14,7 +14,7 @@ ENV TZ=Asia/Shanghai \
     SCAN_ROOT=/public \
     HTTP_PORT=8080 \
     HTTP_BIND=0.0.0.0 \
-    DAILY_AT=03:00 \
+    SCAN_INTERVAL_HOURS=2 \
     RUN_ON_START=1 \
     MODEL_NAME=best.onnx \
     OUTPUT_NAME=version.json \
@@ -49,5 +49,5 @@ WORKDIR /public
 
 EXPOSE 8080
 
-# 入口脚本同时负责：拉起 http-server + 每日扫描调度
+# 入口脚本同时负责：拉起 http-server + 周期扫描调度
 ENTRYPOINT ["/app/entrypoint.sh"]

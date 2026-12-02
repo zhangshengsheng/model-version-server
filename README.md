@@ -2,7 +2,7 @@
 
 [![Build Docker Image](https://github.com/zhangshengsheng/model-version-server/actions/workflows/docker-build.yml/badge.svg)](https://github.com/zhangshengsheng/model-version-server/actions/workflows/docker-build.yml)
 
-基于 `danjellz/http-server:latest` 的模型版本服务：对外提供静态文件服务，同时**每天自动**为服务目录下的每个模型子目录生成 `version.json`（记录 `best.onnx` 与 yaml 配置的 MD5 指纹、大小、修改时间）。
+基于 `danjellz/http-server:latest` 的模型版本服务：对外提供静态文件服务，同时**每 2 小时自动**为服务目录下的每个模型子目录生成 `version.json`（记录 `best.onnx` 与 yaml 配置的 MD5 指纹、大小、修改时间）。
 
 **多架构镜像**：`linux/amd64` + `linux/arm64`（GitHub Actions 自动构建，含 x86 服务器与 ARM 设备 / NAS）。
 
@@ -22,7 +22,7 @@ model-version-server/
 ├── .dockerignore
 ├── app/
 │   ├── entrypoint.sh               # 容器入口
-│   ├── scheduler.py                # 每日调度 + http-server 守护
+│   ├── scheduler.py                # 周期调度 + http-server 守护
 │   ├── version_scanner.py          # 扫描核心：生成 version.json
 │   ├── access_gate.py              # URL 门禁：前置反向代理
 │   └── web_auth.py                 # 登录认证 + 图形验证码
@@ -102,9 +102,9 @@ docker load -i /vol1/1000/docker/model-version-server/mvs.tar
 | `SCAN_ROOT` | `/public` | 扫描根目录（同时是服务根目录） |
 | `HTTP_PORT` | `8080` | 服务端口 |
 | `HTTP_BIND` | `0.0.0.0` | 监听地址 |
-| `DAILY_AT` | `03:00` | **每日执行时刻**（容器本地时区，由 `TZ` 决定） |
+| `SCAN_INTERVAL_HOURS` | `2` | **扫描间隔（小时）**，支持小数（如 `0.5` 表示每 30 分钟） |
 | `RUN_ON_START` | `1` | 启动时先立即扫一次，保证 `version.json` 立刻可用 |
-| `TZ` | `Asia/Shanghai` | 容器时区，影响时间戳与每日触发时刻 |
+| `TZ` | `Asia/Shanghai` | 容器时区，影响 `version.json` 里的时间戳 |
 | `AUTH_CONFIG` | `/data/auth.json` | 初始化后的账号文件（PBKDF2 哈希），需挂载持久化目录 |
 | `AUTH_USER` | 空 | 可选：用环境变量固定登录用户名，优先级高于初始化页 |
 | `AUTH_PASSWORD` | 空 | 可选：与 `AUTH_USER` 成对设置 |
@@ -120,7 +120,7 @@ docker load -i /vol1/1000/docker/model-version-server/mvs.tar
 | `GATE_LISTEN_HOST` / `GATE_LISTEN_PORT` | `0.0.0.0` / `8080` | 门禁对外监听 |
 | `GATE_UPSTREAM_HOST` / `GATE_UPSTREAM_PORT` | `127.0.0.1` / `8081` | 上游 http-server 地址（仅本机） |
 
-**修改每日执行时间**：改 `DAILY_AT` 为目标时刻（如 `"02:30"`），然后 `docker compose up -d` 重建容器即可。
+**修改扫描间隔**：改 `SCAN_INTERVAL_HOURS`（单位小时，可写小数），然后 `docker compose up -d` 重建容器即可。
 
 **更换宿主机目录**：改 `docker-compose.yml` 里的 `volumes` 映射，例如：
 
@@ -167,7 +167,7 @@ Windows 路径建议用正斜杠。中文、`★` 等非 ASCII 字符已实测�
 1. **yaml 选取确定性** — 同一目录有多个 yaml 时，按 `args.yaml` → `config.yaml` → `default.yaml` → `data.yaml` → `hyp.yaml` → 字典序选取。原版用 `os.listdir` 遍历，结果随文件系统顺序变化，会导致 md5 忽变忽变。
 2. **原子写入** — 先写临时文件再 `rename`，避免 http-server 读到半截 JSON。
 3. **MD5 分块读取** — 大 onnx 文件不会占满内存。
-4. **变化检测** — 新增 `changed` 与 `version` 字段，区分"每天重写"与"内容真的变了"。
+4. **变化检测** — 新增 `changed` 与 `version` 字段，区分"定时重写"与"内容真的变了"。
 5. **目录排除** — 默认跳过 `node_modules`、`.git`、`.venv`、`tmp` 等目录。
 6. **断点续跑** — 单个目录出错只记录日志，不中断整轮扫描。
 
@@ -273,7 +273,7 @@ elif resp.json()["model"]["md5"] != cached_md5:
 
 ## 手动触发扫描
 
-不必等到每天定时：
+不必等到下一次定时扫描：
 
 ```bash
 # 容器内立即执行一次
@@ -300,7 +300,7 @@ python tests/test_auth.py              # 登录/初始化/验证码：45 项
 - **底包**：`danjellz/http-server:latest` = `mhart/alpine-node`（Alpine 3.8.1 + node 11），`WORKDIR /public`，`CMD ["http-server"]`。镜像在其上追加 `python3` 与 `tzdata`，并把 ENTRYPOINT 换成自己的调度器。
 - **Alpine 3.8 已 EOL**，其仓库索引已过期，Dockerfile 里必须先 `apk update` 再 `apk add`，否则会报 `remote server returned error`。
 - **不依赖 crond**：调度由 Python 进程内的 `scheduler.py` 完成，容器时区通过 `tzdata` + `TZ` 生效，日志直接进 `docker logs`。
-- **http-server 守护**：独立看护线程每 10 秒检查一次，进程意外退出即自动拉起（不依赖每日扫描周期，否则服务中断会持续近 24 小时）。
+- **http-server 守护**：独立看护线程每 10 秒检查一次，进程意外退出即自动拉起（不依赖扫描周期，否则服务中断可能持续到下次扫描）。
 - **优雅退出**：所有等待均按 1 秒粒度轮询，收到 `SIGTERM` 后约 2 秒内退出，避免 `docker stop` 超时被强杀。
 - **http-server 参数**：使用 `-p <port> -a <bind> -c-1 --cors`。`-c-1` 关闭缓存，确保 `version.json` 变更后客户端能立即取到新内容。
 
