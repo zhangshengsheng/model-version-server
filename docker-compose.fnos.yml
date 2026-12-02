@@ -1,0 +1,43 @@
+# 飞牛 fnOS 部署文件
+# 镜像来自 GHCR（amd64 / arm64 双架构，Actions 自动构建）
+# 在飞牛的 Docker -> Compose 界面粘贴本文件即可部署
+
+services:
+  model-version-server:
+    image: ghcr.io/zhangshengsheng/model-version-server:latest
+    container_name: model-version-server
+    restart: unless-stopped
+
+    ports:
+      - "8080:8080"
+
+    environment:
+      TZ: Asia/Shanghai
+      # 容器内扫描根目录，与下方 volumes 的容器路径保持一致
+      SCAN_ROOT: /public
+      HTTP_PORT: "8080"
+      HTTP_BIND: 0.0.0.0
+      # 每天自动生成 version.json 的时刻
+      DAILY_AT: "03:00"
+      # 启动时先立即扫一次
+      RUN_ON_START: "1"
+      MODEL_NAME: best.onnx
+      OUTPUT_NAME: version.json
+
+      # ---- URL 门禁（默认关闭）----
+      # 需要时取消注释：
+      # GATE_PARAM: "token"
+      # GATE_VALUE: "secret123"
+      # GATE_ALLOW_PATHS: "/health,/favicon.ico"
+
+    volumes:
+      # ★ 改成你飞牛上存放模型文件的目录 ★
+      # 飞牛默认存储池路径一般为 /vol1/...，示例：
+      #   /vol1/1000/docker/model-version-server/models:/public
+      - /vol1/1000/docker/model-version-server/models:/public
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

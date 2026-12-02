@@ -1,0 +1,42 @@
+services:
+  model-version-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: model-version-server:latest
+    container_name: model-version-server
+    restart: unless-stopped
+
+    ports:
+      - "8080:8080"
+
+    environment:
+      TZ: Asia/Shanghai
+      # 扫描根目录：容器内挂载点，对应宿主机的模型根目录
+      SCAN_ROOT: /public
+      HTTP_PORT: "8080"
+      HTTP_BIND: 0.0.0.0
+      # 每日执行时刻（容器本地时区 = TZ）
+      DAILY_AT: "03:00"
+      # 容器启动时先立即扫一次，保证 version.json 立刻可用
+      RUN_ON_START: "1"
+      MODEL_NAME: best.onnx
+      OUTPUT_NAME: version.json
+
+      # ---- URL 门禁（默认不启用，保持开箱即用的纯静态服务）----
+      # 需要门禁时，取消下面两行的注释并填入你自己的参数名与值
+      # GATE_PARAM: "token"
+      # GATE_VALUE: "secret123"
+      # GATE_VALUE 留空表示只校验 ?token 参数是否存在，不校验具体值
+      # GATE_ALLOW_PATHS: "/health,/favicon.ico"   # 免校验路径，逗号分隔
+
+    volumes:
+      # 宿主机模型根目录 -> 容器服务目录（同时也是扫描根目录）
+      # 注意：Windows 路径建议用正斜杠；★ 等非 ASCII 字符 compose 可正常处理
+      - "D:/数据集/★模型:/public"
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
