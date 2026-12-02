@@ -29,7 +29,7 @@ model-version-server/
 └── tests/
     ├── test_version_scanner.py     # 扫描器自测（24 项断言）
     ├── test_access_gate.py         # 门禁逻辑自测（20 项断言）
-    └── test_auth.py                # 登录/验证码自测（32 项断言）
+    └── test_auth.py                # 登录/初始化/验证码自测（45 项断言）
 ```
 
 ## 快速开始
@@ -45,7 +45,7 @@ docker compose up -d
 docker compose logs -f
 ```
 
-启动后立刻访问 <http://localhost:8080> 即可看到服务目录，各模型子目录下的 `version.json` 也可直接下载。
+启动后立刻访问 <http://localhost:8080>，首次会进入初始化页，设置管理员账号密码后即可浏览服务目录与各模型子目录下的 `version.json`。
 
 ## 飞牛 fnOS 部署
 
@@ -61,8 +61,9 @@ docker compose logs -f
 ### 方式二：SSH 命令行
 
 ```bash
-# 1. 准备模型目录（按你的实际路径调整）
+# 1. 准备模型目录与账号配置目录（按你的实际路径调整）
 mkdir -p /vol1/1000/docker/model-version-server/models
+mkdir -p /vol1/1000/docker/model-version-server/data
 
 # 2. 下载 compose 文件并启动
 cd /vol1/1000/docker/model-version-server
@@ -73,7 +74,7 @@ docker compose -f docker-compose.fnos.yml up -d
 docker compose -f docker-compose.fnos.yml logs -f
 ```
 
-部署成功后，浏览器访问 `http://<飞牛IP>:8080` 即可浏览模型目录与 version.json。
+部署成功后，浏览器访问 `http://<飞牛IP>:8080`，首次进入初始化页设置管理员账号密码，之后登录即可浏览模型目录与 version.json。
 
 ### 国内 NAS 拉取 ghcr.io 慢或失败
 
@@ -104,9 +105,10 @@ docker load -i /vol1/1000/docker/model-version-server/mvs.tar
 | `DAILY_AT` | `03:00` | **每日执行时刻**（容器本地时区，由 `TZ` 决定） |
 | `RUN_ON_START` | `1` | 启动时先立即扫一次，保证 `version.json` 立刻可用 |
 | `TZ` | `Asia/Shanghai` | 容器时区，影响时间戳与每日触发时刻 |
-| `AUTH_USER` | 空（默认关闭） | 登录用户名；与 `AUTH_PASSWORD` 同时设置才启用登录 |
-| `AUTH_PASSWORD` | 空 | 登录密码 |
-| `AUTH_SECRET` | 空 | 会话 Cookie 签名密钥；留空则由账号密码派生（重启后会话仍有效） |
+| `AUTH_CONFIG` | `/data/auth.json` | 初始化后的账号文件（PBKDF2 哈希），需挂载持久化目录 |
+| `AUTH_USER` | 空 | 可选：用环境变量固定登录用户名，优先级高于初始化页 |
+| `AUTH_PASSWORD` | 空 | 可选：与 `AUTH_USER` 成对设置 |
+| `AUTH_SECRET` | 空 | 会话 Cookie 签名密钥；留空则由账号派生（重启后会话仍有效） |
 | `AUTH_SESSION_HOURS` | `12` | 登录有效期（小时） |
 | `AUTH_CAPTCHA_TTL` | `120` | 验证码有效期（秒） |
 | `MODEL_NAME` | `best.onnx` | 模型文件名 |
@@ -171,21 +173,27 @@ Windows 路径建议用正斜杠。中文、`★` 等非 ASCII 字符已实测�
 
 ## 登录认证与验证码
 
-默认关闭。在 `docker-compose.yml` 的 `environment` 中同时设置用户名和密码即启用：
+首次部署后**没有默认账号**，第一次访问任意页面会进入初始化页，设置管理员用户名和密码（含图形验证码）：
+
+```text
+http://<host>:8080/  ->  /__auth/setup
+```
+
+初始化完成后账号以 **PBKDF2 哈希**写入 `/data/auth.json`（compose 已把 `/data` 挂载到持久化目录），提交后自动登录。之后访问任何模型目录都需先登录：
+
+- 输入**用户名 + 密码 + 图形验证码**，验证码点击图片可刷新
+- 登录成功后写入 `HttpOnly` 签名 Cookie，默认 12 小时有效
+- 未登录访问页面会跳转登录页，程序化请求（POST 等）返回 401
+- 登录失败返回 401 并换一张新验证码，同时延迟 0.3 秒，降低爆破速度
+
+**重置密码 / 换账号**：删除 `/data/auth.json`（飞牛上即 `.../model-version-server/data/auth.json`），重启容器后会重新进入初始化页。密码只存哈希，无法从文件反推。
+
+**用环境变量固定账号**（可选）：设置 `AUTH_USER` / `AUTH_PASSWORD` 后优先级高于配置文件，初始化页不再出现，适合无人值守部署：
 
 ```yaml
 AUTH_USER: "admin"
 AUTH_PASSWORD: "改成你的强密码"
-AUTH_SECRET: "可选：一长串随机字符"   # 不填则按账号密码派生
-AUTH_SESSION_HOURS: "12"
 ```
-
-启用后，访问任何模型目录都会先跳到 `/__auth/login` 登录页：
-
-- 输入**用户名 + 密码 + 图形验证码**，验证码点击图片可刷新
-- 验证通过后写入 `HttpOnly` 的签名 Cookie，默认 12 小时有效
-- 未登录访问页面会跳转登录页，程序化请求（POST 等）返回 401
-- 登录失败返回 401 并换一张新验证码，同时延迟 0.3 秒，降低爆破速度
 
 实现上**仍然只用标准库**：验证码是纯 Python 直接生成的 PNG（5x7 点阵 + 随机位移/干扰线/噪点），不依赖 Pillow 或字体文件；会话 Cookie 为 HMAC-SHA256 签名，服务端无状态，容器重启不影响已登录会话（除非改了账号密码或 `AUTH_SECRET`）。
 
@@ -280,7 +288,7 @@ docker compose exec model-version-server python3 /app/version_scanner.py --root 
 ```bash
 python tests/test_version_scanner.py   # 扫描器：24 项
 python tests/test_access_gate.py       # 门禁：20 项
-python tests/test_auth.py              # 登录/验证码：32 项
+python tests/test_auth.py              # 登录/初始化/验证码：45 项
 ```
 
 扫描器覆盖：正常目录、嵌套目录、缺 yaml、缺 onnx、多 yaml、目录排除、二次扫描未变更、模型变更后指纹改变、dry-run 不写文件、原子写入无残留、根目录不存在报错。

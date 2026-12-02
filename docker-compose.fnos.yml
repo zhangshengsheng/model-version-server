@@ -24,8 +24,10 @@ services:
       MODEL_NAME: best.onnx
       OUTPUT_NAME: version.json
 
-      # ---- 登录认证 + 图形验证码（默认关闭）----
-      # 同时设置用户名和密码后启用，访问页面需先登录
+      # ---- 登录认证 + 图形验证码 ----
+      # 首次访问会进入初始化页，设置用户名和密码；账号以 PBKDF2 哈希保存在 /data/auth.json
+      AUTH_CONFIG: /data/auth.json
+      # 也可直接用环境变量固定账号（优先级高于初始化页）
       # AUTH_USER: "admin"
       # AUTH_PASSWORD: "改成你的强密码"
       # AUTH_SECRET: "可选：Cookie 签名密钥"
@@ -42,6 +44,8 @@ services:
       # 飞牛默认存储池路径一般为 /vol1/...，示例：
       #   /vol1/1000/docker/model-version-server/models:/public
       - /vol1/1000/docker/model-version-server/models:/public
+      # 初始化后的账号配置；首次启动会自动创建，容器重建不丢失
+      - /vol1/1000/docker/model-version-server/data:/data
 
     logging:
       driver: json-file

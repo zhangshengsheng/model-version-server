@@ -23,11 +23,13 @@ services:
       MODEL_NAME: best.onnx
       OUTPUT_NAME: version.json
 
-      # ---- 登录认证 + 图形验证码（默认关闭）----
-      # 同时设置 AUTH_USER 与 AUTH_PASSWORD 后启用；启用后访问任何页面都要先登录。
+      # ---- 登录认证 + 图形验证码 ----
+      # 首次访问会进入初始化页，设置用户名和密码；账号以 PBKDF2 哈希保存在 /data/auth.json
+      AUTH_CONFIG: /data/auth.json
+      # 也可直接用环境变量固定账号（优先级高于初始化页，设置后初始化页不再出现）
       # AUTH_USER: "admin"
       # AUTH_PASSWORD: "改成你的强密码"
-      # AUTH_SECRET: "可选：用于给登录 Cookie 签名，不填则按账号密码派生"
+      # AUTH_SECRET: "可选：用于给登录 Cookie 签名，不填则按账号派生"
       # AUTH_SESSION_HOURS: "12"
 
       # ---- URL 门禁（默认不启用，保持开箱即用的纯静态服务）----
@@ -41,9 +43,14 @@ services:
       # 宿主机模型根目录 -> 容器服务目录（同时也是扫描根目录）
       # 注意：Windows 路径建议用正斜杠；★ 等非 ASCII 字符 compose 可正常处理
       - "D:/数据集/★模型:/public"
+      # 初始化后的账号配置，独立命名卷，容器重建不丢失
+      - "model-version-server-data:/data"
 
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  model-version-server-data:

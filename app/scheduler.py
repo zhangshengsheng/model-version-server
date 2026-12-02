@@ -239,6 +239,8 @@ def main():
         gate_thread.start()
         if gate_config.auth_enabled:
             log("门禁已启用: 登录认证 + 验证码，对外端口 %d" % gate_config.listen_port)
+        elif gate_config.auth.needs_setup:
+            log("门禁已启用: 等待首次初始化管理员账号，对外端口 %d" % gate_config.listen_port)
         else:
             log("门禁已启用: 对外端口 %d，校验 ?%s" % (
                 gate_config.listen_port, gate_config.param))

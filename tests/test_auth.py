@@ -11,6 +11,7 @@ from __future__ import print_function
 import os
 import struct
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
@@ -19,6 +20,11 @@ import web_auth  # noqa: E402
 
 PASSED = []
 FAILED = []
+_TMP_DIR = tempfile.mkdtemp(prefix="mvs_auth_test_")
+
+
+def config_path(name):
+    return os.path.join(_TMP_DIR, name)
 
 
 def check(condition, message):
@@ -37,6 +43,7 @@ def make_auth(**overrides):
         "AUTH_SECRET": "",
         "AUTH_SESSION_HOURS": "12",
         "AUTH_CAPTCHA_TTL": "120",
+        "AUTH_CONFIG": config_path("auth.json"),
     }
     env.update(overrides)
     return web_auth.AuthConfig(env)
@@ -44,14 +51,16 @@ def make_auth(**overrides):
 
 def main():
     print("[1] 启用条件与账号校验")
-    check(not web_auth.AuthConfig({}).enabled, "未配置账号时认证关闭")
+    check(not web_auth.AuthConfig({"AUTH_CONFIG": config_path("none.json")}).enabled,
+          "未配置账号时认证关闭")
     check(not make_auth(AUTH_PASSWORD="").enabled, "缺少密码时认证关闭")
     auth = make_auth()
     check(auth.enabled, "用户名+密码齐全时启用")
     check(auth.verify_credentials("admin", "s3cret"), "正确账号密码通过")
     check(not auth.verify_credentials("admin", "wrong"), "错误密码拒绝")
     check(not auth.verify_credentials("root", "s3cret"), "错误用户名拒绝")
-    check(not web_auth.AuthConfig({}).verify_credentials("", ""), "未启用时拒绝任何账号")
+    check(not web_auth.AuthConfig({"AUTH_CONFIG": config_path("none.json")})
+          .verify_credentials("", ""), "未启用时拒绝任何账号")
 
     print("\n[2] 会话签名")
     token = auth.issue_session()
@@ -95,6 +104,32 @@ def main():
     check(web_auth.safe_next("http://evil.com") == "/", "绝对 URL 拒绝")
     check(web_auth.safe_next("//evil.com") == "/", "协议相对地址拒绝")
     check(web_auth.safe_next("/__auth/login") == "/", "认证路径不参与跳回")
+
+    print("\n[6] 首次初始化与持久化")
+    setup_path = config_path("init/auth.json")
+    fresh = web_auth.AuthConfig({"AUTH_CONFIG": setup_path})
+    check(fresh.needs_setup and not fresh.enabled, "无配置文件时为待初始化")
+    check(fresh.set_credentials("owner", "Passw0rd!") is True, "初始化写入成功")
+    check(fresh.enabled and not fresh.needs_setup, "初始化后启用")
+    check(fresh.verify_credentials("owner", "Passw0rd!"), "新账号可登录")
+    check(not fresh.verify_credentials("owner", "wrong"), "错误密码拒绝")
+    check(os.path.isfile(setup_path), "配置文件已落盘")
+    with open(setup_path, "r", encoding="utf-8") as handle:
+        raw = handle.read()
+    check("Passw0rd!" not in raw, "配置文件不存明文密码")
+    reloaded = web_auth.AuthConfig({"AUTH_CONFIG": setup_path})
+    check(reloaded.verify_credentials("owner", "Passw0rd!"), "重启后账号仍有效")
+    check(reloaded.verify_session(fresh.issue_session()), "重启后会话仍有效")
+    check(fresh.set_credentials("other", "Another!1") is False, "已初始化不可重复初始化")
+    env_auth = web_auth.AuthConfig({
+        "AUTH_USER": "envuser", "AUTH_PASSWORD": "envpass",
+        "AUTH_CONFIG": setup_path,
+    })
+    check(env_auth.verify_credentials("envuser", "envpass"), "环境变量账号优先")
+    check(not env_auth.verify_credentials("owner", "Passw0rd!"),
+          "环境变量优先时忽略配置文件账号")
+    page = web_auth.render_setup_page("/", "0123456789abcdef")
+    check("初始化管理员账号" in page and 'name="confirm"' in page, "初始化页含密码确认框")
 
     print("\n结果: %d 通过, %d 失败" % (len(PASSED), len(FAILED)))
     if FAILED:

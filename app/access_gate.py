@@ -78,8 +78,8 @@ class GateConfig(object):
 
     @property
     def enabled(self):
-        """门禁是否启用：登录认证或旧的 token 任一打开即可。"""
-        return self.auth.enabled or bool(self.param)
+        """门禁是否启用：登录认证、待初始化或旧的 token 任一即可。"""
+        return self.auth.enabled or self.auth.needs_setup or bool(self.param)
 
     def is_allowed_path(self, path):
         """免校验路径：精确匹配或以 '/' 分隔的前缀匹配。"""
@@ -188,13 +188,18 @@ class GateHandler(BaseHTTPRequestHandler):
         return self.config.auth.verify_session(token)
 
     def _handle_auth(self, parsed):
-        """内部认证路径：登录页、验证码、退出。"""
-        if not self.config.auth_enabled:
+        """内部认证路径：初始化、登录页、验证码、退出。"""
+        if not (self.config.auth_enabled or self.config.auth.needs_setup):
             self._reject("auth_disabled", parsed.path)
             return
 
         if parsed.path == web_auth.AUTH_PREFIX + "/captcha":
             self._serve_captcha(parsed)
+        elif parsed.path == web_auth.AUTH_PREFIX + "/setup":
+            if self.command == "POST":
+                self._do_setup(parsed)
+            else:
+                self._serve_setup(parsed)
         elif parsed.path == web_auth.AUTH_PREFIX + "/login":
             if self.command == "POST":
                 self._do_login(parsed)
@@ -205,9 +210,89 @@ class GateHandler(BaseHTTPRequestHandler):
         else:
             self._reject("unknown_auth_path", parsed.path)
 
+    def _serve_setup(self, parsed):
+        params = parse_qs(parsed.query or "")
+        next_path = web_auth.safe_next((params.get("next") or [""])[0])
+        if self.config.auth_enabled:
+            # 已初始化（或已用环境变量配置账号），初始化页不再可用
+            self._redirect("%s/login?next=%s" % (
+                web_auth.AUTH_PREFIX, quote(next_path, safe="/")))
+            return
+        token, _code = self.config.captcha.new()
+        self._send(200, web_auth.render_setup_page(next_path, token),
+                   "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+
+    def _do_setup(self, parsed):
+        if self.config.auth_enabled:
+            self._redirect(web_auth.AUTH_PREFIX + "/login")
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > web_auth.MAX_FORM_BYTES:
+            self._send(400, "请求格式错误", "text/plain; charset=utf-8")
+            return
+
+        form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"),
+                        keep_blank_values=True)
+
+        def field(name):
+            return (form.get(name) or [""])[0]
+
+        username = field("username").strip()
+        password = field("password")
+        confirm = field("confirm")
+        next_path = web_auth.safe_next(field("next"))
+        client_ip = self.client_address[0]
+
+        error = ""
+        if not self.config.captcha.verify(field("captcha_token"), field("captcha")):
+            error = "验证码错误或已过期，请重新输入"
+        elif len(username) < 2 or len(username) > 64:
+            error = "用户名长度需为 2-64 个字符"
+        elif len(password) < 8 or len(password) > 128:
+            error = "密码长度需为 8-128 位"
+        elif password != confirm:
+            error = "两次输入的密码不一致"
+
+        if error:
+            token, _code = self.config.captcha.new()
+            self._send(400, web_auth.render_setup_page(
+                next_path, token, error, username),
+                "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            return
+
+        try:
+            created = self.config.auth.set_credentials(username, password)
+        except OSError as exc:
+            log("初始化失败: 写入 %s 出错: %s" % (
+                self.config.auth.config_path, exc))
+            token, _code = self.config.captcha.new()
+            self._send(500, web_auth.render_setup_page(
+                next_path, token, "保存账号失败，请检查配置目录权限", username),
+                "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            return
+
+        if not created:
+            # 并发初始化：已被另一个请求抢先写入
+            self._redirect(web_auth.AUTH_PREFIX + "/login")
+            return
+
+        log("初始化完成: 用户 %s (%s)，配置已保存到 %s" % (
+            username, client_ip, self.config.auth.config_path))
+        session = self.config.auth.issue_session()
+        self._redirect(next_path, web_auth.session_cookie(
+            session, self.config.auth.session_max_age()))
+
     def _serve_login(self, parsed):
         params = parse_qs(parsed.query or "")
         next_path = web_auth.safe_next((params.get("next") or [""])[0])
+        if self.config.auth.needs_setup:
+            self._redirect("%s/setup?next=%s" % (
+                web_auth.AUTH_PREFIX, quote(next_path, safe="/")))
+            return
         if self._session_ok():
             self._redirect(next_path)
             return
@@ -269,10 +354,13 @@ class GateHandler(BaseHTTPRequestHandler):
 
     def _deny_unauthenticated(self, parsed):
         if self.config.log_rejects:
-            log("拒绝 %s %s (原因: 未登录)" % (self.command, self.path))
+            log("拒绝 %s %s (原因: %s)" % (
+                self.command, self.path,
+                "未初始化" if self.config.auth.needs_setup else "未登录"))
         if self.command in ("GET", "HEAD"):
-            target = "%s/login?next=%s" % (
-                web_auth.AUTH_PREFIX, quote(self.path, safe="/"))
+            entry = "/setup" if self.config.auth.needs_setup else "/login"
+            target = "%s%s?next=%s" % (
+                web_auth.AUTH_PREFIX, entry, quote(self.path, safe="/"))
             self._redirect(target)
         else:
             self._send(401, b"", "text/plain; charset=utf-8",
@@ -349,6 +437,15 @@ class GateHandler(BaseHTTPRequestHandler):
             self._handle_auth(parsed)
             return
 
+        if self.config.auth.needs_setup:
+            # 尚未初始化：除免校验路径 / token 外，一律引导到初始化页
+            if (self.config.is_allowed_path(parsed.path)
+                    or self.config.token_ok(parsed.path, parsed.query)):
+                self._forward()
+            else:
+                self._deny_unauthenticated(parsed)
+            return
+
         if self.config.auth_enabled:
             # 免校验路径 / 已登录会话 / 旧 token 任一满足即放行
             if (self.config.is_allowed_path(parsed.path)
@@ -378,7 +475,13 @@ def serve(config=None):
     config = config or GateConfig()
     GateHandler.config = config
 
-    if config.auth_enabled:
+    if config.auth.config_error:
+        log("WARN %s" % config.auth.config_error)
+
+    if config.auth.needs_setup:
+        log("配置: 尚未初始化管理员账号，首次访问将进入初始化页（配置文件 %s）" % (
+            config.auth.config_path))
+    elif config.auth_enabled:
         log("配置: 登录认证已启用（用户 %s，验证码 %d 位，会话 %d 小时）" % (
             config.auth.username, web_auth.CAPTCHA_LENGTH,
             config.auth.session_hours))

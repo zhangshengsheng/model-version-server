@@ -13,9 +13,11 @@
 
 from __future__ import print_function
 
+import base64
 import hashlib
 import hmac
 import html
+import json
 import os
 import random
 import struct
@@ -26,6 +28,8 @@ from urllib.parse import parse_qs, quote, urlparse  # noqa: F401
 
 COOKIE_NAME = "mvs_session"
 AUTH_PREFIX = "/__auth"
+DEFAULT_CONFIG_PATH = "/data/auth.json"
+PBKDF2_ITERATIONS = 120000
 CAPTCHA_CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # 去掉易混淆的 0/1/I/O
 CAPTCHA_LENGTH = 4
 CAPTCHA_TTL = 120
@@ -49,34 +53,145 @@ def _safe_eq(left, right):
         return False
 
 
+def _hash_password(password):
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+    return "pbkdf2_sha256$%d$%s$%s" % (
+        PBKDF2_ITERATIONS,
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(digest).decode("ascii"))
+
+
+def _verify_password(password, stored):
+    try:
+        algorithm, iterations, salt_b64, hash_b64 = (stored or "").split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        salt = base64.b64decode(salt_b64)
+        expected = base64.b64decode(hash_b64)
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", (password or "").encode("utf-8"), salt, int(iterations))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(digest, expected)
+
+
 class AuthConfig(object):
-    """认证配置，全部来自环境变量。用户名与密码都非空才启用。"""
+    """认证配置。
+
+    账号来源两种，优先环境变量 AUTH_USER / AUTH_PASSWORD；
+    未配置时使用首次初始化写入的配置文件（默认 /data/auth.json，PBKDF2 哈希）。
+    """
 
     def __init__(self, env=None):
-        env = env or os.environ
-        self.username = env.get("AUTH_USER", "").strip()
-        self.password = env.get("AUTH_PASSWORD", "").strip()
+        env = os.environ if env is None else env
+        self._env_user = env.get("AUTH_USER", "").strip()
+        self._env_password = env.get("AUTH_PASSWORD", "").strip()
         self.secret = env.get("AUTH_SECRET", "").strip()
+        self.config_path = env.get("AUTH_CONFIG", DEFAULT_CONFIG_PATH).strip() \
+            or DEFAULT_CONFIG_PATH
         self.session_hours = _env_int(env.get("AUTH_SESSION_HOURS"), 12, 1, 24 * 30)
         self.captcha_ttl = _env_int(env.get("AUTH_CAPTCHA_TTL"), CAPTCHA_TTL, 30, 600)
+        self._lock = threading.Lock()
+        self._file_user = ""
+        self._file_hash = ""
+        self._load_error = ""
+        self._reload_file()
+
+    @property
+    def has_env_credentials(self):
+        return bool(self._env_user and self._env_password)
+
+    @property
+    def username(self):
+        return self._env_user if self.has_env_credentials else self._file_user
 
     @property
     def enabled(self):
-        return bool(self.username and self.password)
+        return self.has_env_credentials or bool(self._file_user and self._file_hash)
+
+    @property
+    def needs_setup(self):
+        """尚未设置任何账号，需要走首次初始化。"""
+        return not self.enabled
+
+    @property
+    def config_error(self):
+        return self._load_error
+
+    def _reload_file(self):
+        self._file_user = ""
+        self._file_hash = ""
+        self._load_error = ""
+        path = self.config_path
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            user = str(data.get("username") or "").strip()
+            password_hash = str(data.get("password_hash") or "").strip()
+            if user and password_hash:
+                self._file_user = user
+                self._file_hash = password_hash
+            else:
+                self._load_error = "配置文件缺少 username/password_hash"
+        except (OSError, ValueError) as exc:
+            self._load_error = "读取配置失败: %s" % exc
+
+    def set_credentials(self, username, password):
+        """首次初始化：写入账号文件并立即生效。已初始化则返回 False。"""
+        username = (username or "").strip()
+        with self._lock:
+            self._reload_file()
+            if self.enabled:
+                return False
+            password_hash = _hash_password(password)
+            payload = {
+                "username": username,
+                "password_hash": password_hash,
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            directory = os.path.dirname(self.config_path)
+            if directory and not os.path.isdir(directory):
+                try:
+                    os.makedirs(directory, exist_ok=True)
+                except OSError:
+                    pass  # 已存在/无权限时交给下面的写入报错
+            temp_path = self.config_path + ".tmp"
+            with open(temp_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+            try:
+                os.chmod(temp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(temp_path, self.config_path)
+            self._file_user = username
+            self._file_hash = password_hash
+            return True
 
     def verify_credentials(self, username, password):
-        if not self.enabled:
+        if self.has_env_credentials:
+            user_ok = _safe_eq(username, self._env_user)
+            pass_ok = _safe_eq(password, self._env_password)
+            return user_ok and pass_ok
+        if not self._file_user or not self._file_hash:
             return False
-        user_ok = _safe_eq(username, self.username)
-        pass_ok = _safe_eq(password, self.password)
-        return user_ok and pass_ok
+        if not _safe_eq(username, self._file_user):
+            return False
+        return _verify_password(password or "", self._file_hash)
 
     def _key(self):
         if self.secret:
             return self.secret.encode("utf-8")
-        # 未配置 AUTH_SECRET 时由账号密码派生：容器重启后已登录的会话仍然有效
-        material = ("%s\0%s\0model-version-server" % (
-            self.username, self.password)).encode("utf-8")
+        # 未配置 AUTH_SECRET 时由账号派生：容器重启后已登录的会话仍然有效
+        if self.has_env_credentials:
+            material = ("%s\0%s\0model-version-server" % (
+                self._env_user, self._env_password)).encode("utf-8")
+        else:
+            material = ("%s\0%s\0model-version-server" % (
+                self._file_user, self._file_hash)).encode("utf-8")
         return hashlib.sha256(material).digest()
 
     def issue_session(self, now=None):
@@ -324,23 +439,17 @@ def render_captcha(code, rnd=None):
     return _encode_png(width, height, buf)
 
 
-_LOGIN_HTML = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>登录 · 模型版本服务</title>
-<style>
+_CSS = """
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;
 background:linear-gradient(135deg,#1f2937,#0f172a);
 font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",Arial,sans-serif}
-.card{width:340px;max-width:100%%;padding:28px 24px;border-radius:14px;background:#fff;
+.card{width:340px;max-width:100%;padding:28px 24px;border-radius:14px;background:#fff;
 box-shadow:0 18px 50px rgba(0,0,0,.35)}
 h1{margin:0 0 6px;font-size:20px;color:#111827}
 .sub{margin:0 0 18px;font-size:13px;color:#6b7280}
 label{display:block;margin-bottom:14px;font-size:13px;color:#374151}
-input[type=text],input[type=password]{width:100%%;margin-top:6px;padding:10px 12px;border:1px solid #d1d5db;
+input[type=text],input[type=password]{width:100%;margin-top:6px;padding:10px 12px;border:1px solid #d1d5db;
 border-radius:8px;font-size:14px;color:#111827;background:#fff;outline:none}
 input[type=text]:focus,input[type=password]:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}
 .row{display:flex;gap:8px;align-items:center;margin-top:6px}
@@ -348,14 +457,34 @@ input[type=text]:focus,input[type=password]:focus{border-color:#2563eb;box-shado
 .row img{width:124px;height:44px;min-width:124px;border-radius:6px;border:1px solid #e5e7eb;
 cursor:pointer;background:#f9fafb}
 .hint{margin:6px 0 0;font-size:12px;color:#9ca3af}
-button{width:100%%;margin-top:10px;padding:11px;border:0;border-radius:8px;background:#2563eb;
+button{width:100%;margin-top:10px;padding:11px;border:0;border-radius:8px;background:#2563eb;
 color:#fff;font-size:15px;cursor:pointer}
 button:hover{background:#1d4ed8}
 .error{margin:0 0 14px;padding:9px 11px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:13px}
-</style>
-</head>
-<body>
-<form class="card" method="post" action="/__auth/login">
+"""
+
+_CAPTCHA_FIELD = """  <label>验证码
+    <span class="row">
+      <input type="text" name="captcha" maxlength="%(length)d" autocomplete="off" required>
+      <img src="/__auth/captcha?t=%(token)s" alt="验证码" width="124" height="44" title="点击刷新"
+           onclick="this.src='/__auth/captcha?t=%(token)s&amp;r='+Date.now()">
+    </span>
+  </label>"""
+
+
+def _html_page(title, body):
+    return ("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+            "<title>" + html.escape(title) + "</title>\n<style>" + _CSS + "</style>\n"
+            "</head>\n<body>\n" + body + "\n</body>\n</html>\n")
+
+
+def _error_block(error):
+    return ('<p class="error">%s</p>' % html.escape(error)) if error else ""
+
+
+def render_login_page(next_path, captcha_token, error=""):
+    body = ("""<form class="card" method="post" action="/__auth/login">
   <h1>模型版本服务</h1>
   <p class="sub">请登录后访问模型目录</p>
   %(error)s
@@ -363,26 +492,39 @@ button:hover{background:#1d4ed8}
   <input type="hidden" name="captcha_token" value="%(token)s">
   <label>用户名<input type="text" name="username" autocomplete="username" required autofocus></label>
   <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
-  <label>验证码
-    <span class="row">
-      <input type="text" name="captcha" maxlength="%(length)d" autocomplete="off" required>
-      <img src="/__auth/captcha?t=%(token)s" alt="验证码" width="124" height="44" title="点击刷新"
-           onclick="this.src='/__auth/captcha?t=%(token)s&amp;r='+Date.now()">
-    </span>
-  </label>
+""" + _CAPTCHA_FIELD + """
   <p class="hint">看不清？点击图片刷新</p>
   <button type="submit">登 录</button>
-</form>
-</body>
-</html>
-"""
-
-
-def render_login_page(next_path, captcha_token, error=""):
-    error_html = ('<p class="error">%s</p>' % html.escape(error)) if error else ""
-    return _LOGIN_HTML % {
-        "error": error_html,
+</form>""") % {
+        "error": _error_block(error),
         "next": html.escape(safe_next(next_path)),
         "token": html.escape(captcha_token or ""),
         "length": CAPTCHA_LENGTH,
     }
+    return _html_page("登录 · 模型版本服务", body)
+
+
+def render_setup_page(next_path, captcha_token, error="", username=""):
+    body = ("""<form class="card" method="post" action="/__auth/setup">
+  <h1>初始化管理员账号</h1>
+  <p class="sub">首次使用，请设置登录用的用户名和密码</p>
+  %(error)s
+  <input type="hidden" name="next" value="%(next)s">
+  <input type="hidden" name="captcha_token" value="%(token)s">
+  <label>用户名<input type="text" name="username" value="%(username)s" minlength="2" maxlength="64"
+autocomplete="username" required autofocus></label>
+  <label>密码<input type="password" name="password" minlength="8" maxlength="128"
+autocomplete="new-password" required></label>
+  <label>确认密码<input type="password" name="confirm" minlength="8" maxlength="128"
+autocomplete="new-password" required></label>
+""" + _CAPTCHA_FIELD + """
+  <p class="hint">密码至少 8 位；看不清？点击图片刷新</p>
+  <button type="submit">保存并登录</button>
+</form>""") % {
+        "error": _error_block(error),
+        "next": html.escape(safe_next(next_path)),
+        "token": html.escape(captcha_token or ""),
+        "username": html.escape(username or ""),
+        "length": CAPTCHA_LENGTH,
+    }
+    return _html_page("初始化 · 模型版本服务", body)
