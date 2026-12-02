@@ -14,7 +14,7 @@ http-server 本身是纯静态文件服务，不支持任何 URL 校验/改写�
 之所以用 404 而非 403：对外完全不可见，且不告诉探测者"这里需要鉴权"。
 
 实现说明：
-  - 仅依赖标准库，无需在 Alpine 3.8 上额外装包
+  - 仅依赖标准库，无需额外装包
   - 透传上游全部响应头与状态码，不破坏 http-server 的 ETag / 304 / Range 语义
   - 透传请求方法、请求体、Content-Type，支持 POST 下载场景
 """
@@ -132,7 +132,7 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
     """多线程 HTTP 服务器。
 
     兼容写法：标准库的 http.server.ThreadingHTTPServer 是 Python 3.7+ 才有的，
-    而本镜像内为 Alpine 3.8 自带的 Python 3.6.9，故用 MixIn 自行组合。
+    这里用 MixIn 自行组合，保持对 Python 3.6 的兼容。
     """
 
     daemon_threads = True

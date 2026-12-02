@@ -2,7 +2,7 @@
 
 [![Build Docker Image](https://github.com/zhangshengsheng/model-version-server/actions/workflows/docker-build.yml/badge.svg)](https://github.com/zhangshengsheng/model-version-server/actions/workflows/docker-build.yml)
 
-基于 `danjellz/http-server:latest` 的模型版本服务：对外提供静态文件服务，同时**每 2 小时自动**为服务目录下的每个模型子目录生成 `version.json`（记录 `best.onnx` 与 yaml 配置的 MD5 指纹、大小、修改时间）。
+基于 `node:22-alpine` + `http-server` 的模型版本服务：对外提供静态文件服务，同时**每 2 小时自动**为服务目录下的每个模型子目录生成 `version.json`（记录 `best.onnx` 与 yaml 配置的 MD5 指纹、大小、修改时间）。
 
 **多架构镜像**：`linux/amd64` + `linux/arm64`（GitHub Actions 自动构建，含 x86 服务器与 ARM 设备 / NAS）。
 
@@ -16,7 +16,7 @@ docker pull ghcr.io/zhangshengsheng/model-version-server:latest
 model-version-server/
 ├── .github/workflows/
 │   └── docker-build.yml            # CI：push 到 main 自动构建 amd64+arm64 并推 GHCR
-├── Dockerfile                      # 镜像定义（继承 danjellz/http-server:latest）
+├── Dockerfile                      # 镜像定义（node:22-alpine + http-server + Python3）
 ├── docker-compose.yml              # 本地构建用（build: .）
 ├── docker-compose.fnos.yml         # 飞牛 fnOS 部署用（拉 GHCR 镜像，无需构建）
 ├── .dockerignore
@@ -261,9 +261,9 @@ elif resp.json()["model"]["md5"] != cached_md5:
 
 ### 实现说明
 
-- **仅用标准库**，无需在 Alpine 3.8 上额外装包（`inotify-tools`、`nginx` 都不需要）
+- **仅用标准库**，无需额外装包（`inotify-tools`、`nginx` 都不需要）
 - **流式转发**：大文件（onnx 动辄几百 MB）按 64KB 分块透传，不会整份读进内存。实测 80MB 文件转发时门禁进程 RSS 仅 13MB
-- **兼容 Python 3.6**：标准库的 `ThreadingHTTPServer` 是 3.7+ 才有的，镜像内为 3.6.9，故用 `socketserver.ThreadingMixIn` + `HTTPServer` 自行组合
+- **兼容 Python 3.6+**：标准库的 `ThreadingHTTPServer` 是 3.7+ 才有的，故用 `socketserver.ThreadingMixIn` + `HTTPServer` 自行组合（当前镜像内为 Python 3.12，写法保持向后兼容）
 - **剥离逐跳首部**（`Connection`、`Transfer-Encoding` 等），避免 keep-alive 连接串味
 - 被拦截的请求会记入日志，便于排查：
 
@@ -297,14 +297,23 @@ python tests/test_auth.py              # 登录/初始化/验证码：45 项
 
 ## 实现说明
 
-- **底包**：`danjellz/http-server:latest` = `mhart/alpine-node`（Alpine 3.8.1 + node 11），`WORKDIR /public`，`CMD ["http-server"]`。镜像在其上追加 `python3` 与 `tzdata`，并把 ENTRYPOINT 换成自己的调度器。
-- **Alpine 3.8 已 EOL**，其仓库索引已过期，Dockerfile 里必须先 `apk update` 再 `apk add`，否则会报 `remote server returned error`。
+- **底包**：官方 `node:22-alpine`（真实的 amd64 / arm64 多架构），构建时安装 `http-server@14`、`python3`、`tzdata`，`ENTRYPOINT` 为调度器脚本。
+- **为什么不沿用 `danjellz/http-server`**：该镜像只有 amd64，buildx 仍会产出 arm64 标签但里面是 amd64 二进制，ARM 设备上会报 `exec format error`。现在 CI 会实际运行两种架构的镜像做校验。
 - **不依赖 crond**：调度由 Python 进程内的 `scheduler.py` 完成，容器时区通过 `tzdata` + `TZ` 生效，日志直接进 `docker logs`。
 - **http-server 守护**：独立看护线程每 10 秒检查一次，进程意外退出即自动拉起（不依赖扫描周期，否则服务中断可能持续到下次扫描）。
 - **优雅退出**：所有等待均按 1 秒粒度轮询，收到 `SIGTERM` 后约 2 秒内退出，避免 `docker stop` 超时被强杀。
 - **http-server 参数**：使用 `-p <port> -a <bind> -c-1 --cors`。`-c-1` 关闭缓存，确保 `version.json` 变更后客户端能立即取到新内容。
 
 ## 常见问题
+
+**ARM 设备报 `exec /app/entrypoint.sh: exec format error`？**
+旧镜像基于只有 amd64 的 `danjellz/http-server`，arm64 标签里实际是 amd64 二进制。拉取新版镜像（基于真正的多架构底包 `node:22-alpine`）即可：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+可在设备上执行 `uname -m` 确认架构（`aarch64` 为 arm64），容器内也可用 `docker compose exec model-version-server uname -m` 核对。
 
 **扫描命中 0 个目录？**
 检查目录里是否同时存在 `best.onnx` 和 `.yaml`/`.yml`。`best.onnx` 之外的名字需通过 `MODEL_NAME` 指定。

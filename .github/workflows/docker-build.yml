@@ -49,6 +49,7 @@ jobs:
             type=sha,format=long,prefix=
 
       - name: Build and push (amd64 + arm64)
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -58,6 +59,21 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # 实际运行两种架构，避免"构建成功但 arm64 里装的是 amd64 二进制"
+      - name: Verify images on both architectures
+        run: |
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+          for arch in amd64 arm64; do
+            case "$arch" in
+              amd64) expect=x86_64 ;;
+              arm64) expect=aarch64 ;;
+            esac
+            out=$(docker run --rm --platform "linux/$arch" --entrypoint /bin/sh "$IMAGE" \
+              -c 'uname -m && python3 --version && command -v http-server')
+            echo "[$arch]"; echo "$out"
+            echo "$out" | grep -qx "$expect"
+          done
 
       - name: Image digest
         run: echo "推送完成 ${{ steps.meta.outputs.tags }}"

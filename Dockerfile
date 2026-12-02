@@ -1,6 +1,6 @@
-# 基于 danjellz/http-server:latest（Alpine 3.8 + node http-server）
-# 在其上叠加：Python3 运行时 + 周期性模型版本扫描调度器
-FROM danjellz/http-server:latest
+# 基于官方 node:22-alpine（真正的多架构基础镜像：linux/amd64 + linux/arm64）
+# 叠加：http-server、Python3 运行时 + 周期性模型版本扫描调度器
+FROM node:22-alpine
 
 LABEL maintainer="zhangs"
 LABEL org.opencontainers.image.title="model-version-server"
@@ -26,10 +26,9 @@ ENV TZ=Asia/Shanghai \
     GATE_UPSTREAM_HOST=127.0.0.1 \
     GATE_UPSTREAM_PORT=8081
 
-# python3：跑扫描脚本；tzdata：让 TZ 生效，容器内时间与宿主一致
-# 底包为 EOL 的 Alpine 3.8，其仓库索引已过期，必须先 apk update 才能装包
-RUN apk update \
-    && apk add --no-cache python3 tzdata \
+# http-server：静态文件服务；python3：跑扫描脚本；tzdata：让 TZ 生效
+RUN apk add --no-cache python3 tzdata \
+    && npm install -g http-server@14.1.1 \
     && cp "/usr/share/zoneinfo/${TZ}" /etc/localtime \
     && echo "${TZ}" > /etc/timezone
 
@@ -44,7 +43,7 @@ COPY app/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh \
     && python3 -c "import py_compile,sys; py_compile.compile('/app/version_scanner.py', doraise=True); py_compile.compile('/app/scheduler.py', doraise=True); py_compile.compile('/app/access_gate.py', doraise=True); py_compile.compile('/app/web_auth.py', doraise=True)"
 
-# 服务根目录：与原镜像一致，挂载点即扫描根目录
+# 服务根目录：静态文件根，挂载点即扫描根目录
 WORKDIR /public
 
 EXPOSE 8080

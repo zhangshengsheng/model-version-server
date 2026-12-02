@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""登录认证与图形验证码（仅标准库，兼容 Python 3.6 / Alpine 3.8）。
+"""登录认证与图形验证码（仅标准库，兼容 Python 3.6+）。
 
 职责：
   - 账号密码校验（AUTH_USER / AUTH_PASSWORD）
