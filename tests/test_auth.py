@@ -131,6 +131,21 @@ def main():
     page = web_auth.render_setup_page("/", "0123456789abcdef")
     check("初始化管理员账号" in page and 'name="confirm"' in page, "初始化页含密码确认框")
 
+    print("\n[7] 关闭登录验证")
+    off = web_auth.AuthConfig({
+        "AUTH_ENABLED": "0",
+        "AUTH_USER": "envuser",
+        "AUTH_PASSWORD": "envpass",
+        "AUTH_CONFIG": setup_path,
+    })
+    check(not off.allow_login, "AUTH_ENABLED=0 时 allow_login 为 False")
+    check(not off.enabled and not off.needs_setup, "环境变量与配置文件账号均被忽略")
+    check(not off.verify_credentials("envuser", "envpass"), "关闭后不再校验账号")
+    check(not web_auth.AuthConfig({
+        "AUTH_ENABLED": "false",
+        "AUTH_CONFIG": config_path("none.json"),
+    }).needs_setup, "false 等写法同样关闭")
+
     print("\n结果: %d 通过, %d 失败" % (len(PASSED), len(FAILED)))
     if FAILED:
         for item in FAILED:

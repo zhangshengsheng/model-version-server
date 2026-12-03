@@ -227,7 +227,10 @@ def main():
         # 未配置门禁：直接对外提供 http-server
         http_proc = start_http_server(root, port, bind)
         _http_state["proc"] = http_proc
-        log("门禁未启用（AUTH_USER / GATE_PARAM 均为空），直接对外提供静态服务")
+        if not gate_config.auth.allow_login:
+            log("门禁未启用（AUTH_ENABLED=0），直接对外提供静态服务")
+        else:
+            log("门禁未启用（AUTH_USER / GATE_PARAM 均为空），直接对外提供静态服务")
 
     # 看护线程：与扫描调度解耦，http-server 挂了 10 秒内自动恢复
     watch_target = (root, gate_config.upstream_port, gate_config.upstream_host) \

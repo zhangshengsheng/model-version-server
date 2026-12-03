@@ -24,6 +24,8 @@ services:
       OUTPUT_NAME: version.json
 
       # ---- 登录认证 + 图形验证码 ----
+      # 设为 "0" 完全关闭登录验证，退化为纯静态服务
+      AUTH_ENABLED: "1"
       # 首次访问会进入初始化页，设置用户名和密码；账号以 PBKDF2 哈希保存在 /data/auth.json
       AUTH_CONFIG: /data/auth.json
       # 也可直接用环境变量固定账号（优先级高于初始化页，设置后初始化页不再出现）

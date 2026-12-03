@@ -105,6 +105,7 @@ docker load -i /vol1/1000/docker/model-version-server/mvs.tar
 | `SCAN_INTERVAL_HOURS` | `2` | **扫描间隔（小时）**，支持小数（如 `0.5` 表示每 30 分钟） |
 | `RUN_ON_START` | `1` | 启动时先立即扫一次，保证 `version.json` 立刻可用 |
 | `TZ` | `Asia/Shanghai` | 容器时区，影响 `version.json` 里的时间戳 |
+| `AUTH_ENABLED` | `1` | 设为 `0` **关闭登录验证**，退化为纯静态服务 |
 | `AUTH_CONFIG` | `/data/auth.json` | 初始化后的账号文件（PBKDF2 哈希），需挂载持久化目录 |
 | `AUTH_USER` | 空 | 可选：用环境变量固定登录用户名，优先级高于初始化页 |
 | `AUTH_PASSWORD` | 空 | 可选：与 `AUTH_USER` 成对设置 |
@@ -185,6 +186,14 @@ http://<host>:8080/  ->  /__auth/setup
 - 登录成功后写入 `HttpOnly` 签名 Cookie，默认 12 小时有效
 - 未登录访问页面会跳转登录页，程序化请求（POST 等）返回 401
 - 登录失败返回 401 并换一张新验证码，同时延迟 0.3 秒，降低爆破速度
+
+**关闭登录验证**：把 `AUTH_ENABLED` 设为 `"0"`（也支持 `false`/`no`/`off`），容器会退化为纯静态服务，访问无需登录，`/data/auth.json` 保留但不生效：
+
+```yaml
+AUTH_ENABLED: "0"
+```
+
+重新开启时改回 `"1"` 即可，已有账号继续有效。
 
 **重置密码 / 换账号**：删除 `/data/auth.json`（飞牛上即 `.../model-version-server/data/auth.json`），重启容器后会重新进入初始化页。密码只存哈希，无法从文件反推。
 

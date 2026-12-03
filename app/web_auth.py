@@ -89,6 +89,9 @@ class AuthConfig(object):
         self._env_user = env.get("AUTH_USER", "").strip()
         self._env_password = env.get("AUTH_PASSWORD", "").strip()
         self.secret = env.get("AUTH_SECRET", "").strip()
+        # AUTH_ENABLED=0 时完全关闭登录验证（退化为纯静态服务）
+        self.allow_login = env.get("AUTH_ENABLED", "1").strip().lower() \
+            not in ("0", "false", "no", "off")
         self.config_path = env.get("AUTH_CONFIG", DEFAULT_CONFIG_PATH).strip() \
             or DEFAULT_CONFIG_PATH
         self.session_hours = _env_int(env.get("AUTH_SESSION_HOURS"), 12, 1, 24 * 30)
@@ -109,12 +112,14 @@ class AuthConfig(object):
 
     @property
     def enabled(self):
+        if not self.allow_login:
+            return False
         return self.has_env_credentials or bool(self._file_user and self._file_hash)
 
     @property
     def needs_setup(self):
-        """尚未设置任何账号，需要走首次初始化。"""
-        return not self.enabled
+        """登录已开启但尚未设置任何账号时，需要走首次初始化。"""
+        return self.allow_login and not self.enabled
 
     @property
     def config_error(self):
@@ -172,6 +177,8 @@ class AuthConfig(object):
             return True
 
     def verify_credentials(self, username, password):
+        if not self.allow_login:
+            return False
         if self.has_env_credentials:
             user_ok = _safe_eq(username, self._env_user)
             pass_ok = _safe_eq(password, self._env_password)

@@ -104,6 +104,20 @@ def main():
     allowed, _ = cfg6.check("/", "token=secret%2B123")
     check(not allowed, "编码后的 + 不匹配（预期）")
 
+    print("\n[8] 关闭登录验证")
+    cfg_off = access_gate.GateConfig({
+        "AUTH_ENABLED": "0",
+        "GATE_PARAM": "",
+        "GATE_ALLOW_PATHS": "",
+        "GATE_UPSTREAM_HOST": "127.0.0.1",
+        "GATE_UPSTREAM_PORT": "8081",
+        "GATE_LISTEN_HOST": "0.0.0.0",
+        "GATE_LISTEN_PORT": "8080",
+        "GATE_LOG_REJECTS": "1",
+    })
+    check(not cfg_off.auth.allow_login, "AUTH_ENABLED=0 时登录关闭")
+    check(not cfg_off.enabled, "无 token 时门禁整体不启用（纯静态服务）")
+
     print("\n结果: %d 通过, %d 失败" % (len(PASSED), len(FAILED)))
     if FAILED:
         for item in FAILED:
