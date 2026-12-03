@@ -273,6 +273,8 @@ http://<host>:8080/m1/version.json  # 正常
 登录入口不受影响，仍可通过 `http://<host>:8080/__auth/login` 直接访问。
 关闭时把 `GATE_HIDE_ROOT` 留空或设为 `0`，根目录恢复显示。
 
+**无需登录/token 也生效**：仅开启 `GATE_HIDE_ROOT`（`AUTH_ENABLED=0` 且未配置 `GATE_PARAM`）时，门禁会以纯反向代理模式运行——不校验登录，只负责把 `/` 变成 404，其余路径全部放行。
+
 **关闭门禁**：把 `GATE_PARAM` 设为空字符串，容器退化为纯静态服务（http-server 直接对外监听 8080）。
 
 ### 下游程序如何探测

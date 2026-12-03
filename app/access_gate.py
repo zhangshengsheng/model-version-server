@@ -80,8 +80,13 @@ class GateConfig(object):
 
     @property
     def enabled(self):
-        """门禁是否启用：登录认证、待初始化或旧的 token 任一即可。"""
-        return self.auth.enabled or self.auth.needs_setup or bool(self.param)
+        """门禁是否启用：登录认证、待初始化、旧 token、隐藏根目录任一即可。
+
+        仅开启 GATE_HIDE_ROOT 时，门禁以纯反向代理模式运行（不校验登录/token），
+        专门负责把 "/" 变成 404。
+        """
+        return (self.auth.enabled or self.auth.needs_setup
+                or bool(self.param) or self.hide_root)
 
     def is_hidden_root(self, path):
         """根目录是否被隐藏：仅精确匹配 "/"（带 query 也算根目录）。"""
@@ -499,7 +504,10 @@ def serve(config=None):
         if config.param:
             log("附加: 仍接受 ?%s 参数直接访问（供下游程序免登录调用）" % config.param)
     elif not config.param:
-        log("警告: 未配置登录认证或 GATE_PARAM，门禁将放行所有请求")
+        if config.hide_root:
+            log("配置: 纯反向代理模式（未配置登录/token），仅隐藏根目录")
+        else:
+            log("警告: 未配置登录认证或 GATE_PARAM，门禁将放行所有请求")
     elif not config.value:
         log("配置: 校验参数 ?%s 是否存在（不校验具体值）" % config.param)
     else:

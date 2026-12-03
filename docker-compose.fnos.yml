@@ -41,6 +41,10 @@ services:
       # GATE_VALUE: "secret123"
       # GATE_ALLOW_PATHS: "/health,/favicon.ico"
 
+      # 隐藏根目录：访问 / 直接返回 404，只有具体模型路径可访问
+      # 无需登录/token 也生效（门禁以纯反向代理模式运行）
+      GATE_HIDE_ROOT: "1"
+
     volumes:
       # ★ 改成你飞牛上存放模型文件的目录 ★
       # 飞牛默认存储池路径一般为 /vol1/...，示例：

@@ -118,6 +118,14 @@ def main():
     check(not cfg_off.auth.allow_login, "AUTH_ENABLED=0 时登录关闭")
     check(not cfg_off.enabled, "无 token 时门禁整体不启用（纯静态服务）")
 
+    print("\n[8.5] 仅隐藏根目录时门禁仍启用（纯反向代理模式）")
+    cfg_hide_only = make_config(GATE_HIDE_ROOT="1", GATE_PARAM="", GATE_VALUE="")
+    check(cfg_hide_only.hide_root, "GATE_HIDE_ROOT=1 开启")
+    check(cfg_hide_only.enabled, "仅开 hide_root 门禁也启用")
+    allowed, reason = cfg_hide_only.check("/", "")
+    check(allowed and reason == "no_param_configured", "无登录/token 时其余路径全部放行")
+    check(cfg_hide_only.is_hidden_root("/"), "根路径仍被隐藏")
+
     print("\n[9] 隐藏根目录（GATE_HIDE_ROOT）")
     cfg7 = make_config(GATE_HIDE_ROOT="1")
     check(cfg7.hide_root, "GATE_HIDE_ROOT=1 开启隐藏")
