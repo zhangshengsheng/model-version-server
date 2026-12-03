@@ -118,6 +118,7 @@ docker load -i /vol1/1000/docker/model-version-server/mvs.tar
 | `GATE_PARAM` | 空（默认关闭） | 门禁校验的 query 参数名；**留空则关闭门禁** |
 | `GATE_VALUE` | 空 | 该参数的期望值；留空表示只校验参数存在、不校验值 |
 | `GATE_ALLOW_PATHS` | 空 | 免校验路径，逗号分隔（如 `/health,/favicon.ico`） |
+| `GATE_HIDE_ROOT` | 空 | 设为 `1` 隐藏根目录：访问 `/` 直接返回 404，只有具体模型路径可访问 |
 | `GATE_LISTEN_HOST` / `GATE_LISTEN_PORT` | `0.0.0.0` / `8080` | 门禁对外监听 |
 | `GATE_UPSTREAM_HOST` / `GATE_UPSTREAM_PORT` | `127.0.0.1` / `8081` | 上游 http-server 地址（仅本机） |
 
@@ -253,6 +254,25 @@ http://<host>:8080/                               # 404 空页面
 http://<host>:8080/?token=wrong                   # 404 空页面
 ```
 
+### 隐藏根目录
+
+不想让浏览器直接打开站点根路径看到模型目录列表（避免泄露目录名）时，开启：
+
+```yaml
+GATE_HIDE_ROOT: "1"
+```
+
+开启后访问 `/` 一律返回 404 空页面（无论是否登录），只有具体路径可用：
+
+```
+http://<host>:8080/          # 404 空页面
+http://<host>:8080/口袋/      # 正常浏览该模型目录
+http://<host>:8080/m1/version.json  # 正常
+```
+
+登录入口不受影响，仍可通过 `http://<host>:8080/__auth/login` 直接访问。
+关闭时把 `GATE_HIDE_ROOT` 留空或设为 `0`，根目录恢复显示。
+
 **关闭门禁**：把 `GATE_PARAM` 设为空字符串，容器退化为纯静态服务（http-server 直接对外监听 8080）。
 
 ### 下游程序如何探测
@@ -296,13 +316,13 @@ docker compose exec model-version-server python3 /app/version_scanner.py --root 
 
 ```bash
 python tests/test_version_scanner.py   # 扫描器：24 项
-python tests/test_access_gate.py       # 门禁：20 项
+python tests/test_access_gate.py       # 门禁：30 项
 python tests/test_auth.py              # 登录/初始化/验证码：45 项
 ```
 
 扫描器覆盖：正常目录、嵌套目录、缺 yaml、缺 onnx、多 yaml、目录排除、二次扫描未变更、模型变更后指纹改变、dry-run 不写文件、原子写入无残留、根目录不存在报错。
 
-门禁覆盖：正确/错误/缺失参数、多值参数、只校验存在性、关闭门禁、免校验路径前缀匹配、自定义参数名、URL 编码值。
+门禁覆盖：正确/错误/缺失参数、多值参数、只校验存在性、关闭门禁、免校验路径前缀匹配、自定义参数名、URL 编码值、隐藏根目录。
 
 ## 实现说明
 

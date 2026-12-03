@@ -118,6 +118,22 @@ def main():
     check(not cfg_off.auth.allow_login, "AUTH_ENABLED=0 时登录关闭")
     check(not cfg_off.enabled, "无 token 时门禁整体不启用（纯静态服务）")
 
+    print("\n[9] 隐藏根目录（GATE_HIDE_ROOT）")
+    cfg7 = make_config(GATE_HIDE_ROOT="1")
+    check(cfg7.hide_root, "GATE_HIDE_ROOT=1 开启隐藏")
+    check(cfg7.is_hidden_root("/"), "根路径 / 判定为隐藏")
+    check(not cfg7.is_hidden_root("/m1"), "模型目录不受影响")
+    check(not cfg7.is_hidden_root("/m1/version.json"), "普通路径不受影响")
+    allowed, _ = cfg7.check("/", "token=secret123")
+    check(allowed, "token 校验逻辑本身不受影响（拦截发生在 _handle 层）")
+
+    cfg8 = make_config(GATE_HIDE_ROOT="")
+    check(not cfg8.hide_root and not cfg8.is_hidden_root("/"), "默认不隐藏根目录")
+    cfg9 = make_config(GATE_HIDE_ROOT="0")
+    check(not cfg9.hide_root, "GATE_HIDE_ROOT=0 不隐藏")
+    cfg10 = make_config(GATE_HIDE_ROOT="TRUE")
+    check(cfg10.hide_root, "开关值大小写不敏感")
+
     print("\n结果: %d 通过, %d 失败" % (len(PASSED), len(FAILED)))
     if FAILED:
         for item in FAILED:

@@ -40,6 +40,8 @@ services:
       # GATE_VALUE: "secret123"
       # GATE_VALUE 留空表示只校验 ?token 参数是否存在，不校验具体值
       # GATE_ALLOW_PATHS: "/health,/favicon.ico"   # 免校验路径，逗号分隔
+      # 设为 "1" 隐藏根目录：访问 / 直接返回 404，只有具体模型路径可访问
+      GATE_HIDE_ROOT: "1"
 
     volumes:
       # 宿主机模型根目录 -> 容器服务目录（同时也是扫描根目录）

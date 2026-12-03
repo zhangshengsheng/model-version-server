@@ -60,6 +60,8 @@ class GateConfig(object):
         self.allow_paths = tuple(
             p.strip() for p in env.get("GATE_ALLOW_PATHS", "").split(",") if p.strip()
         )
+        # 隐藏根目录：开启后访问 "/" 直接返回 404，避免暴露模型目录列表
+        self.hide_root = env.get("GATE_HIDE_ROOT", "").strip().lower() in ("1", "true", "yes", "on")
         # 上游 http-server 地址
         self.upstream_host = env.get("GATE_UPSTREAM_HOST", "127.0.0.1").strip()
         self.upstream_port = int(env.get("GATE_UPSTREAM_PORT", "8081"))
@@ -80,6 +82,10 @@ class GateConfig(object):
     def enabled(self):
         """门禁是否启用：登录认证、待初始化或旧的 token 任一即可。"""
         return self.auth.enabled or self.auth.needs_setup or bool(self.param)
+
+    def is_hidden_root(self, path):
+        """根目录是否被隐藏：仅精确匹配 "/"（带 query 也算根目录）。"""
+        return self.hide_root and path == "/"
 
     def is_allowed_path(self, path):
         """免校验路径：精确匹配或以 '/' 分隔的前缀匹配。"""
@@ -437,6 +443,11 @@ class GateHandler(BaseHTTPRequestHandler):
             self._handle_auth(parsed)
             return
 
+        # 根目录隐藏：无论是否登录，访问 "/" 一律 404，不暴露目录列表
+        if self.config.is_hidden_root(parsed.path):
+            self._reject("root_hidden", self.path)
+            return
+
         if self.config.auth.needs_setup:
             # 尚未初始化：除免校验路径 / token 外，一律引导到初始化页
             if (self.config.is_allowed_path(parsed.path)
@@ -496,6 +507,8 @@ def serve(config=None):
 
     if config.allow_paths:
         log("免校验路径: %s" % ", ".join(config.allow_paths))
+    if config.hide_root:
+        log("根目录隐藏: 访问 / 将返回 404")
     log("监听 %s:%d -> 上游 %s:%d" % (
         config.listen_host, config.listen_port,
         config.upstream_host, config.upstream_port))
